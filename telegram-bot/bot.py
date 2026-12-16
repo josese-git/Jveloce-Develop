@@ -4,20 +4,27 @@ Recibe fotos + descripción, usa Gemini para parsear datos, y publica en Firebas
 """
 
 import asyncio
+import html
+import importlib.util
 import logging
 import os
+import re
 import sys
+import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import NetworkError, TimedOut
 from telegram.ext import (
     Application,
     CommandHandler,
     ContextTypes,
     MessageHandler,
     CallbackQueryHandler,
+    PicklePersistence,
     filters,
 )
 
@@ -58,6 +65,8 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("JVeloceBot")
 
 # Ruta raíz del proyecto web (un nivel arriba del directorio del bot)
@@ -240,7 +249,7 @@ async def cmd_listar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        vehicles = firebase.list_vehicles()
+        vehicles = await asyncio.to_thread(firebase.list_vehicles)
     except Exception as e:
         await update.message.reply_text(f"❌ Error al consultar Firestore: {e}")
         return
@@ -249,16 +258,17 @@ async def cmd_listar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("📭 No hay vehículos publicados actualmente.")
         return
 
-    lines = ["🚗 *Vehículos publicados:*\n"]
+    lines = ["🚗 <b>Vehículos publicados:</b>\n"]
     for v in vehicles:
         status = "🔴 VENDIDO" if v.get("sold") else "🟢 En venta"
-        brand = v.get("brand", "?")
-        model = v.get("model", "?")
-        year = v.get("year", "?")
-        price = v.get("price", "N/D")
-        lines.append(f"• `{v['id']}`\n  {brand} {model} ({year}) — {price} {status}")
+        vid = html.escape(str(v.get("id", "?")))
+        brand = html.escape(str(v.get("brand", "?")))
+        model = html.escape(str(v.get("model", "?")))
+        year = html.escape(str(v.get("year", "?")))
+        price = html.escape(str(v.get("price", "N/D")))
+        lines.append(f"• <code>{vid}</code>\n  {brand} {model} ({year}) — {price} {status}")
 
-    await send_message_chunked(context.bot, update.effective_chat.id, "\n".join(lines), parse_mode="Markdown")
+    await send_message_chunked(context.bot, update.effective_chat.id, "\n".join(lines), parse_mode="HTML")
 
 
 async def cmd_eliminar(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -272,45 +282,58 @@ async def cmd_eliminar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not context.args:
         await update.message.reply_text(
-            "⚠️ Uso: `/eliminar <id_vehiculo>`\n\n"
+            "⚠️ Uso: <code>/eliminar &lt;id_vehiculo&gt;</code>\n\n"
             "Usa /listar para ver los IDs disponibles.",
-            parse_mode="Markdown",
+            parse_mode="HTML",
         )
         return
 
     vehicle_id = context.args[0]
 
     try:
-        firebase.delete_vehicle(vehicle_id)
+        await asyncio.to_thread(firebase.delete_vehicle, vehicle_id)
         await update.message.reply_text(
-            f"✅ Vehículo `{vehicle_id}` eliminado correctamente.",
-            parse_mode="Markdown",
+            f"✅ Vehículo <code>{html.escape(vehicle_id)}</code> eliminado correctamente.",
+            parse_mode="HTML",
         )
     except ValueError as e:
-        await update.message.reply_text(f"⚠️ {e}")
+        await update.message.reply_text(f"⚠️ {html.escape(str(e))}", parse_mode="HTML")
     except Exception as e:
-        await update.message.reply_text(f"❌ Error inesperado: {e}")
+        await update.message.reply_text(f"❌ Error inesperado: {html.escape(str(e))}", parse_mode="HTML")
 
 
 async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handler del comando /estado — verifica la conexión con Firebase."""
+    """Handler del comando /estado — verifica la conexión con Firebase y estado de Gemini."""
     if not is_admin(update.effective_user.id):
         return
 
-    lines = ["📊 *Estado del Bot JVeloce:*\n"]
+    lines = ["📊 <b>Estado del Bot JVeloce:</b>\n"]
 
     # Firebase
     if firebase:
         try:
-            count = firebase.get_vehicle_count()
+            count = await asyncio.to_thread(firebase.get_vehicle_count)
             lines.append(f"🟢 Firebase: Conectado ({count} vehículos)")
         except Exception as e:
-            lines.append(f"🔴 Firebase: Error — {e}")
+            lines.append(f"🔴 Firebase: Error — {html.escape(str(e))}")
     else:
         lines.append("🔴 Firebase: No conectado")
 
     # Gemini
-    lines.append(f"🟢 Gemini: Configurado" if gemini else "🔴 Gemini: No configurado")
+    if gemini:
+        health = gemini.key_manager.get_health_summary()
+        lines.append(
+            f"🟢 Gemini: {health['valid']}/{health['total']} claves activas "
+            f"(inválidas: {health['invalid']}, cooldowns 429: {health['active_cooldowns']})"
+        )
+    else:
+        lines.append("🔴 Gemini: No configurado")
+
+    # Recorte de fondo (bgclear.ai)
+    if (os.getenv("BGCLEAR_API_KEY") or "").strip():
+        lines.append("🟢 Recorte fondo (bgclear.ai): Configurado")
+    else:
+        lines.append("⚠️ Recorte fondo (bgclear.ai): Falta BGCLEAR_API_KEY")
 
     # Admin
     if ADMIN_TELEGRAM_ID == 0:
@@ -326,7 +349,7 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         lines.append("⚠️ Logos: Directorio no encontrado")
 
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 # ─── Handler de Fotos / Agrupamiento por Usuario ─────────────────────────────
@@ -385,16 +408,24 @@ async def _process_user_photos_job(context: ContextTypes.DEFAULT_TYPE):
     if not batch:
         return
 
-    # Si no hay caption, pedir la descripción en un mensaje separado
+    # Si no hay caption, acumular o guardar fotos pendientes y pedir la descripción
     if not batch["caption"]:
-        context.user_data['pending_photos'] = {
-            'file_ids': [p.file_id for p in batch['photos']],
-            'chat_id': batch['chat_id'],
-            'user_id': user_id
-        }
+        existing_pending = context.user_data.get("pending_photos")
+        new_file_ids = [p.file_id for p in batch["photos"]]
+        if existing_pending and existing_pending.get("chat_id") == batch["chat_id"]:
+            existing_pending["file_ids"].extend(new_file_ids)
+            total_photos = len(existing_pending["file_ids"])
+        else:
+            context.user_data["pending_photos"] = {
+                "file_ids": new_file_ids,
+                "chat_id": batch["chat_id"],
+                "user_id": user_id,
+            }
+            total_photos = len(new_file_ids)
+
         await context.bot.send_message(
             batch["chat_id"],
-            "📸 <b>Álbum de fotos recibido correctamente.</b>\n\n"
+            f"📸 <b>Álbum de fotos recibido correctamente ({total_photos} fotos acumuladas).</b>\n\n"
             "Ahora envíame el texto descriptivo del coche en un mensaje de texto separado.\n"
             "o envíame éstos detalles clave si quieres que yo mismo genere la descripción:\n"
             "🚗 Modelo del coche:\n"
@@ -558,19 +589,13 @@ async def _process_vehicle(
     Fase 1: Descarga imágenes (desde Telegram o desde rutas locales pre-descargadas),
     extrae datos con Gemini, ordena las fotos, quita el fondo de la principal
     y presenta la vista previa interactiva.
-
-    Args:
-        photos: Lista de objetos de foto de Telegram (con file_id).
-        photo_paths: Lista de Path locales ya descargadas (desde Facebook). Si se especifica,
-                     se omite la descarga desde Telegram.
-        fb_listing_id: ID del anuncio de Facebook (si el origen es Facebook Marketplace).
-        fb_listing_url: URL del anuncio de Facebook para incluir en la vista previa.
     """
     if not firebase:
         await bot.send_message(
             chat_id,
             "❌ Firebase no está conectado. "
-            "Coloca el archivo `firebase-service-account.json` y reinicia el bot.",
+            "Coloca el archivo <code>firebase-service-account.json</code> y reinicia el bot.",
+            parse_mode="HTML",
         )
         return
 
@@ -578,58 +603,91 @@ async def _process_vehicle(
         await bot.send_message(chat_id, "❌ Gemini no está configurado.")
         return
 
-    # Mensaje de estado
+    total_expected = len(photo_paths) if photo_paths else len(photos)
     status_msg = await bot.send_message(
         chat_id,
-        f"⏳ Procesando {len(photos)} imagen(es)...\n"
-        "📥 Descargando fotos de Telegram...",
+        f"⏳ Procesando {total_expected} imagen(es)...\n"
+        "📥 Preparando fotos...",
     )
 
     image_paths: list[Path] = []
+    file_ids_for_retry = [
+        p.file_id for p in (photos or [])
+        if getattr(p, "file_id", None) and not str(p.file_id).startswith("local:")
+    ]
 
     try:
-        # ── Paso 1: Obtener imágenes (desde Telegram o ya descargadas de Facebook) ──
+        # ── Paso 1: Obtener imágenes (locales o descargadas desde Telegram) ──
         if photo_paths:
-            # Caso Facebook: imágenes ya descargadas localmente
             image_paths = [p for p in photo_paths if p and p.exists()]
-            logger.info(f"[FB] Usando {len(image_paths)} imágenes pre-descargadas de Facebook.")
+            logger.info(f"Usando {len(image_paths)} imágenes locales pre-descargadas.")
         else:
-            # Caso normal: descargar desde Telegram
             for i, photo in enumerate(photos):
                 file = await bot.get_file(photo.file_id)
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
                 filename = f"{timestamp}_{i:02d}.jpg"
                 filepath = TEMP_DIR / filename
                 await file.download_to_drive(str(filepath))
                 image_paths.append(filepath)
 
-        # ── Paso 2: Analizar descripción e imágenes con Gemini primero ──
+        if not image_paths and file_ids_for_retry:
+            for i, fid in enumerate(file_ids_for_retry):
+                file = await bot.get_file(fid)
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                filepath = TEMP_DIR / f"{timestamp}_{i:02d}.jpg"
+                await file.download_to_drive(str(filepath))
+                image_paths.append(filepath)
+
+        if not image_paths:
+            await bot.edit_message_text(
+                "❌ No se pudo obtener ninguna imagen para procesar el anuncio.",
+                chat_id,
+                status_msg.message_id,
+            )
+            return
+
+        # ── Paso 2: Analizar descripción e imágenes con Gemini en hilo separado ──
         fb_label = " [desde Facebook Marketplace]" if fb_listing_id else ""
         await bot.edit_message_text(
-            f"📸 {len(image_paths)} foto(s) descargadas{fb_label}.\n"
+            f"📸 {len(image_paths)} foto(s) listas{fb_label}.\n"
             "🤖 Analizando con Gemini y clasificando imágenes...",
             chat_id,
             status_msg.message_id,
         )
 
-        vehicle_data = gemini.parse_vehicle(caption, image_paths)
+        vehicle_data = await asyncio.to_thread(gemini.parse_vehicle, caption, image_paths)
 
         if not vehicle_data:
+            # Conservar datos y fotos en retry_vehicle para poder reintentar con 1 clic
+            _cleanup_retry_vehicle(context)
+            context.user_data["retry_vehicle"] = {
+                "caption": caption,
+                "image_paths": [str(p) for p in image_paths],
+                "file_ids": file_ids_for_retry,
+                "chat_id": chat_id,
+                "user_id": user_id,
+                "fb_listing_id": fb_listing_id,
+                "fb_listing_url": fb_listing_url,
+            }
+            error_reason = html.escape(gemini.last_error or "Gemini no devolvió datos válidos.")
+            retry_markup = InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton("🔄 Reintentar análisis", callback_data="retry_parse"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data="retry_cancel"),
+                ]
+            ])
             await bot.edit_message_text(
-                "❌ <b>Error de análisis</b>\n\n"
-                "Gemini no pudo extraer los datos del vehículo.\n"
-                "Revisa que el caption contenga al menos la marca, modelo y precio.",
+                "❌ <b>Error al analizar con Gemini</b>\n\n"
+                f"<i>Motivo: {error_reason}</i>\n\n"
+                "Tus fotos y texto siguen guardados. Puedes pulsar <b>Reintentar análisis</b> sin volver a enviar nada.",
                 chat_id,
                 status_msg.message_id,
                 parse_mode="HTML",
+                reply_markup=retry_markup,
             )
-            # Limpiar archivos si falla
-            for img_path in image_paths:
-                try:
-                    img_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
             return
+
+        context.user_data.pop("retry_vehicle", None)
 
         # ── Paso 3: Clasificar y ordenar imágenes según el análisis de Gemini ──
         classification = {
@@ -735,22 +793,23 @@ async def _process_vehicle(
             if fb_listing_id:
                 lines.append("🔔 <b>NUEVO ANUNCIO DETECTADO EN FACEBOOK MARKETPLACE</b>")
                 if fb_listing_url:
-                    lines.append(f"🔗 <a href='{fb_listing_url}'>Ver anuncio original en Facebook</a>")
+                    lines.append(f"🔗 <a href='{html.escape(str(fb_listing_url))}'>Ver anuncio original en Facebook</a>")
                 lines.append("")
             lines += [
                 "👀 <b>VISTA PREVIA DEL ANUNCIO</b>\n",
-                f"🚗 <b>{get_preview_val('brand', brand)} {get_preview_val('model', model)}</b>",
-                f"💰 Precio: {get_preview_val('price', price)}",
-                f"📅 Año: {get_preview_val('year', year)}",
-                f"⛽ Combustible: {get_preview_val('fuel', fuel)}",
-                f"🔧 Transmisión: {get_preview_val('transmission', transmission)}",
-                f"📏 Km: {get_preview_val('km', km)}",
-                f"🐴 Potencia: {cv_display if cv != 'N/D' else 'N/D CV'}",
+                f"🚗 <b>{html.escape(str(get_preview_val('brand', brand)))} {html.escape(str(get_preview_val('model', model)))}</b>",
+                f"💰 Precio: {html.escape(str(get_preview_val('price', price)))}",
+                f"📅 Año: {html.escape(str(get_preview_val('year', year)))}",
+                f"⛽ Combustible: {html.escape(str(get_preview_val('fuel', fuel)))}",
+                f"🔧 Transmisión: {html.escape(str(get_preview_val('transmission', transmission)))}",
+                f"📏 Km: {html.escape(str(get_preview_val('km', km)))}",
+                f"🐴 Potencia: {html.escape(str(cv_display if cv != 'N/D' else 'N/D CV'))}",
                 f"📸 Imágenes: {exterior_count} ext. + {len(sorted_interiors)} int.",
                 f"🏷️ Logo: {'✅ Detectado' if find_brand_logo(brand) else '⚠️ No encontrado'}",
             ]
             if include_description:
-                lines.append(f"\n📝 <b>Descripción:</b>\n<i>{vehicle_data.get('description', 'Sin descripción')}</i>\n")
+                desc_safe = html.escape(str(vehicle_data.get('description', 'Sin descripción')))
+                lines.append(f"\n📝 <b>Descripción:</b>\n<i>{desc_safe}</i>\n")
             
             lines.append("\n<i>¿Es correcta la información? Pulsa Confirmar para publicar en la web.</i>")
             return lines
@@ -768,29 +827,32 @@ async def _process_vehicle(
             preview_caption = "\n".join(build_preview_lines(include_description=False))
 
             # Enviar foto con ficha básica
-            preview_msg = await bot.send_photo(
-                chat_id=chat_id,
-                photo=open(preview_image, "rb"),
-                caption=preview_caption,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
-            )
+            with open(preview_image, "rb") as photo_file:
+                preview_msg = await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo_file,
+                    caption=preview_caption,
+                    parse_mode="HTML",
+                    reply_markup=reply_markup,
+                )
             # Enviar descripción en mensaje de texto complementario (soportando chunking)
+            desc_safe = html.escape(str(vehicle_data.get('description', 'Sin descripción')))
             desc_msgs = await send_message_chunked(
                 bot=bot,
                 chat_id=chat_id,
-                text=f"📝 <b>Descripción completa:</b>\n{vehicle_data.get('description', 'Sin descripción')}",
+                text=f"📝 <b>Descripción completa:</b>\n{desc_safe}",
                 parse_mode="HTML"
             )
             context.user_data["pending_vehicle"]["description_message_ids"] = [msg.message_id for msg in desc_msgs]
         else:
-            preview_msg = await bot.send_photo(
-                chat_id=chat_id,
-                photo=open(preview_image, "rb"),
-                caption=preview_caption,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
-            )
+            with open(preview_image, "rb") as photo_file:
+                preview_msg = await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo_file,
+                    caption=preview_caption,
+                    parse_mode="HTML",
+                    reply_markup=reply_markup,
+                )
 
         context.user_data["pending_vehicle"]["preview_message_id"] = preview_msg.message_id
 
@@ -798,7 +860,7 @@ async def _process_vehicle(
         logger.error(f"Error procesando vehículo: {e}", exc_info=True)
         try:
             await bot.edit_message_text(
-                f"❌ <b>Error al procesar el vehículo:</b>\n<code>{e}</code>",
+                f"❌ <b>Error al procesar el vehículo:</b>\n<code>{html.escape(str(e))}</code>",
                 chat_id,
                 status_msg.message_id,
                 parse_mode="HTML",
@@ -875,6 +937,19 @@ def _sort_images_by_classification(image_paths: list[Path], classification: dict
     return principal_con_fondo, sorted_exteriors, interiors
 
 
+def _cleanup_retry_vehicle(context: ContextTypes.DEFAULT_TYPE):
+    """Elimina archivos temporales de un intento fallido anterior si existiera."""
+    if context.user_data is None:
+        return
+    retry = context.user_data.pop("retry_vehicle", None)
+    if retry:
+        for img_path_str in retry.get("image_paths", []):
+            try:
+                Path(img_path_str).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _cleanup_pending_vehicle(context: ContextTypes.DEFAULT_TYPE):
     """Elimina archivos temporales y datos de cualquier anuncio pendiente en memoria."""
     if context.user_data is None:
@@ -891,7 +966,7 @@ def _cleanup_pending_vehicle(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Maneja las interacciones de los botones (publicación y agente IA)."""
+    """Maneja las interacciones de los botones (publicación, reintento y agente IA)."""
     query = update.callback_query
 
     user_id = update.effective_user.id
@@ -906,12 +981,67 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await agent.handle_callback(update, context)
         return
 
-    # Callbacks de publicación de vehículos
+    # Callbacks de publicación y reintento de vehículos
     await query.answer()
     if action == "publish_confirm":
         await _publish_pending_vehicle(update, context)
     elif action == "publish_cancel":
         await _cancel_pending_vehicle(update, context)
+    elif action == "retry_parse":
+        await _retry_parse_vehicle(update, context)
+    elif action == "retry_cancel":
+        await _cancel_retry_vehicle(update, context)
+
+
+async def _retry_parse_vehicle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Reintenta el análisis con Gemini usando las fotos y texto guardados."""
+    query = update.callback_query
+    if context.user_data is None:
+        await query.edit_message_text("⚠️ Error: No se pudo acceder a los datos de la sesión.")
+        return
+
+    retry = context.user_data.pop("retry_vehicle", None)
+    if not retry:
+        await query.edit_message_text("⚠️ Este reintento ya expiró o fue procesado.")
+        return
+
+    try:
+        await query.delete_message()
+    except Exception:
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+
+    existing_paths = [Path(p) for p in retry.get("image_paths", []) if Path(p).exists()]
+    file_ids = retry.get("file_ids", [])
+
+    class FakeRetryPhoto:
+        def __init__(self, file_id):
+            self.file_id = file_id
+
+    photos = [FakeRetryPhoto(fid) for fid in file_ids]
+    await _process_vehicle(
+        bot=context.bot,
+        chat_id=retry["chat_id"],
+        user_id=retry["user_id"],
+        context=context,
+        photos=photos,
+        caption=retry["caption"],
+        photo_paths=existing_paths if existing_paths else None,
+        fb_listing_id=retry.get("fb_listing_id"),
+        fb_listing_url=retry.get("fb_listing_url"),
+    )
+
+
+async def _cancel_retry_vehicle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancela un reintento pendiente y elimina sus archivos temporales."""
+    query = update.callback_query
+    _cleanup_retry_vehicle(context)
+    await query.edit_message_text(
+        "❌ <b>Análisis cancelado.</b> Se han eliminado las fotos temporales.",
+        parse_mode="HTML",
+    )
 
 
 async def _publish_pending_vehicle(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1028,12 +1158,20 @@ async def _publish_pending_vehicle(update: Update, context: ContextTypes.DEFAULT
         vehicle_data.setdefault("logoMargin", "")
         vehicle_data.setdefault("logoClass", "")
 
-        # ── Paso 6: Escribir en Firestore ──
-        doc_id = vehicle_data.get("id", f"{safe_brand}-{safe_model}").lower()
-        doc_id = doc_id.replace(" ", "-")
+        # ── Paso 6: Normalizar doc_id, evitar colisiones y escribir en Firestore ──
+        raw_id = vehicle_data.get("id") or f"{brand}-{model}"
+        ascii_id = unicodedata.normalize("NFKD", str(raw_id)).encode("ascii", "ignore").decode("ascii")
+        base_id = re.sub(r"[^a-z0-9]+", "-", ascii_id.lower()).strip("-") or f"vehiculo-{int(datetime.now().timestamp())}"
+
+        doc_id = base_id
+        suffix = 2
+        while await asyncio.to_thread(firebase.get_vehicle, doc_id):
+            doc_id = f"{base_id}-{suffix}"
+            suffix += 1
+
         vehicle_data["id"] = doc_id
 
-        firebase.add_vehicle(doc_id, vehicle_data)
+        await asyncio.to_thread(firebase.add_vehicle, doc_id, vehicle_data)
 
         # ── Paso 7: Limpieza de archivos temporales ──
         for img_path in image_paths:
@@ -1045,7 +1183,6 @@ async def _publish_pending_vehicle(update: Update, context: ContextTypes.DEFAULT
         # ── Paso 8: Confirmación final ──
         detail_url = f"https://autosjveloce.com/Coches/detalle.html?id={doc_id}"
 
-        import html
         safe_brand = html.escape(brand)
         safe_model = html.escape(model)
         safe_price = html.escape(str(vehicle_data.get("price", "N/D")))
@@ -1150,6 +1287,30 @@ def _escape_md(text: str) -> str:
     return escaped
 
 
+async def cleanup_temp_images_job(context: ContextTypes.DEFAULT_TYPE):
+    """Elimina archivos huérfanos en TEMP_DIR con más de 24 horas de antigüedad."""
+    cutoff = time.time() - 86400
+    removed = 0
+    for path in TEMP_DIR.iterdir():
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+                removed += 1
+        except OSError as e:
+            logger.warning(f"No se pudo borrar temporal {path.name}: {e}")
+    if removed:
+        logger.info(f"🧹 Limpieza automática: {removed} archivo(s) temporal(es) antiguo(s) eliminado(s).")
+
+
+async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    """Manejador global de excepciones para evitar caídas ante cortes transitorios de red."""
+    err = context.error
+    if isinstance(err, (NetworkError, TimedOut)):
+        logger.warning(f"⚠️ Error transitorio de red con Telegram (se reintentará automáticamente): {err}")
+        return
+    logger.error("❌ Excepción no controlada en el bot:", exc_info=err)
+
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 
@@ -1162,8 +1323,24 @@ def main():
     # Inicializar clientes externos
     init_clients()
 
-    # Crear aplicación de Telegram
-    application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    # Persistencia en disco para conservar sesiones pendientes tras reinicios
+    persistence_path = Path(__file__).parent / "bot_persistence.pickle"
+    persistence = PicklePersistence(filepath=str(persistence_path))
+
+    # Crear aplicación de Telegram con timeouts robustos y persistencia
+    application = (
+        Application.builder()
+        .token(TELEGRAM_BOT_TOKEN)
+        .persistence(persistence)
+        .connect_timeout(30)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(30)
+        .build()
+    )
+
+    # Manejador global de errores
+    application.add_error_handler(global_error_handler)
 
     # ── Inyectar dependencias en bot_data para el monitor de Facebook ──
     application.bot_data["firebase"] = firebase
@@ -1190,8 +1367,15 @@ def main():
     )
     application.add_handler(CallbackQueryHandler(handle_callback))
 
-    # ── Registrar job periódico del monitor de Facebook Marketplace ──
-    if ADMIN_TELEGRAM_ID != 0:
+    # ── Limpieza periódica de temporales (>24h) ──
+    application.job_queue.run_once(cleanup_temp_images_job, when=10, name="cleanup_temp_startup")
+    application.job_queue.run_repeating(cleanup_temp_images_job, interval=6 * 3600, first=6 * 3600, name="cleanup_temp_periodic")
+
+    # ── Registrar job periódico del monitor de Facebook Marketplace (solo opt-in y con Playwright disponible) ──
+    fb_monitor_enabled = os.getenv("ENABLE_FB_MONITOR", "false").lower() == "true"
+    has_playwright = importlib.util.find_spec("playwright") is not None
+
+    if ADMIN_TELEGRAM_ID != 0 and fb_monitor_enabled and has_playwright:
         # Primera comprobación a los 30s del inicio (para el primer arranque / marcado inicial)
         application.job_queue.run_once(
             check_facebook_marketplace_job,
@@ -1210,12 +1394,14 @@ def main():
             f"(intervalo: {CHECK_INTERVAL_SECONDS // 60} min, primera comprobación en 30s)."
         )
     else:
-        logger.warning(
-            "⚠️  ADMIN_TELEGRAM_ID=0 → Monitor de Facebook Marketplace desactivado. "
-            "Configura tu ID en .env para activar las notificaciones automáticas."
+        reason = (
+            "ADMIN_TELEGRAM_ID=0" if ADMIN_TELEGRAM_ID == 0
+            else "ENABLE_FB_MONITOR!=true" if not fb_monitor_enabled
+            else "playwright no instalado"
         )
+        logger.info(f"ℹ️ Monitor de Facebook Marketplace desactivado ({reason}).")
 
-    # Iniciar polling
+    # Iniciar polling con reintentos infinitos en arranque ante cortes transitorios
     logger.info("🤖 Bot listo. Esperando mensajes...")
     if ADMIN_TELEGRAM_ID == 0:
         logger.warning(
@@ -1223,7 +1409,11 @@ def main():
             "Configura tu ID en .env para restringir el acceso."
         )
 
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        bootstrap_retries=-1,
+        drop_pending_updates=False,
+    )
 
 
 if __name__ == "__main__":

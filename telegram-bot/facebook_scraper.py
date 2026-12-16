@@ -138,6 +138,7 @@ class FacebookMarketplaceScraper:
                 "Playwright no está instalado. Ejecuta: pip install playwright && playwright install chromium"
             )
 
+        browser = None
         try:
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(
@@ -147,6 +148,9 @@ class FacebookMarketplaceScraper:
                         "--disable-setuid-sandbox",
                         "--disable-dev-shm-usage",
                         "--disable-gpu",
+                        "--disable-extensions",
+                        "--disable-background-networking",
+                        "--disable-default-apps",
                         "--lang=es-ES",
                     ],
                 )
@@ -183,12 +187,17 @@ class FacebookMarketplaceScraper:
                 await self._scroll_page(page)
 
                 html = await page.content()
-                await browser.close()
                 return html
 
         except Exception as e:
             logger.error(f"Error en Playwright al navegar a {url}: {e}", exc_info=True)
             return None
+        finally:
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
 
     async def _scroll_page(self, page):
         """Hace scroll gradual para activar lazy loading de los anuncios."""

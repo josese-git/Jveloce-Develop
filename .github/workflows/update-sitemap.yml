@@ -1,9 +1,8 @@
 name: Actualizar Enlaces SEO en Index
 
 on:
-  schedule:
-    # Se ejecuta todos los días a las 04:00 AM (UTC)
-    - cron: '0 4 * * *'
+  # Ejecución manual únicamente: /sitemap.xml ahora es 100% dinámico en Cloud Functions
+  # y index.html ya no usa el bloque oculto #seo-links.
   workflow_dispatch:
     # Permite ejecutarlo manualmente desde la pestaña "Actions"
 

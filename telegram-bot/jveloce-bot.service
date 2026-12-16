@@ -3,6 +3,7 @@ Description=JVeloce Telegram Bot
 Documentation=https://autosjveloce.com
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -11,6 +12,8 @@ WorkingDirectory=/home/Josese/jveloce-bot
 ExecStart=/home/Josese/jveloce-bot/venv/bin/python bot.py
 Restart=always
 RestartSec=10
+TimeoutStopSec=30
+Environment=PYTHONUNBUFFERED=1
 
 # Variables de entorno desde el archivo .env
 EnvironmentFile=/home/Josese/jveloce-bot/.env

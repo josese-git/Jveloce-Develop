@@ -5,7 +5,7 @@ Contiene:
   - check_facebook_marketplace_job(): Job periódico que se ejecuta en la Job Queue
     del bot de Telegram y detecta nuevos anuncios en el perfil de FB Marketplace.
   - _send_fb_vehicle_preview(): Envía al admin la vista previa del anuncio detectado
-    reutilizando el pipeline de IA (Gemini + remove.bg) del bot.
+    reutilizando el pipeline de IA (Gemini + bgclear.ai) del bot.
 """
 
 import asyncio
@@ -34,6 +34,15 @@ ADMIN_TELEGRAM_ID_ENV = "ADMIN_TELEGRAM_ID"
 # Directorio temporal compartido con el bot
 TEMP_DIR = Path(__file__).parent / "temp_images"
 TEMP_DIR.mkdir(exist_ok=True)
+
+_fb_check_lock: asyncio.Lock | None = None
+
+
+def _get_fb_lock() -> asyncio.Lock:
+    global _fb_check_lock
+    if _fb_check_lock is None:
+        _fb_check_lock = asyncio.Lock()
+    return _fb_check_lock
 
 
 # ─── Descarga de imágenes ─────────────────────────────────────────────────────
@@ -101,76 +110,85 @@ async def check_facebook_marketplace_job(context: ContextTypes.DEFAULT_TYPE):
         logger.warning("FBMonitor: ADMIN_TELEGRAM_ID no configurado, saltando check.")
         return
 
-    logger.info("🔍 FBMonitor: Iniciando comprobación de Facebook Marketplace...")
-
-    try:
-        scraper = FacebookMarketplaceScraper(headless=True)
-        listings = await scraper.get_profile_listings()
-    except Exception as e:
-        logger.error(f"FBMonitor: Error al obtener anuncios de Facebook: {e}", exc_info=True)
+    fb_lock = _get_fb_lock()
+    if fb_lock.locked():
+        logger.warning("FBMonitor: Ya hay una comprobación en curso, omitiendo ejecución concurrente.")
         return
 
-    if not listings:
-        logger.info("FBMonitor: No se encontraron anuncios en el perfil de Facebook.")
-        return
+    async with fb_lock:
+        logger.info("🔍 FBMonitor: Iniciando comprobación de Facebook Marketplace...")
 
-    logger.info(f"FBMonitor: {len(listings)} anuncios encontrados en el perfil.")
-
-    # ── Primer arranque: marcar todos como procesados ──
-    if state_manager.is_first_run():
-        all_ids = [item["id"] for item in listings]
-        state_manager.mark_all_processed(all_ids)
-        logger.info(
-            f"FBMonitor: Primer arranque completado. "
-            f"{len(all_ids)} anuncios existentes marcados como vistos. "
-            f"El monitor detectará solo los NUEVOS anuncios a partir de ahora."
-        )
-        # Notificar al admin
         try:
-            await context.bot.send_message(
-                chat_id=admin_id,
-                text=(
-                    "✅ <b>Monitor de Facebook Marketplace activado</b>\n\n"
-                    f"📊 Se han marcado <b>{len(all_ids)} anuncios existentes</b> como ya procesados.\n"
-                    "🔔 A partir de ahora recibirás una notificación en este chat cuando se publique "
-                    "un nuevo anuncio en el perfil de Facebook Marketplace.\n\n"
-                    f"⏱ Intervalo de comprobación: cada <b>{CHECK_INTERVAL_SECONDS // 60} minutos</b>.\n\n"
-                    "💡 Usa /check_fb para forzar una comprobación manual en cualquier momento."
-                ),
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
-        return
-
-    # ── Buscar anuncios nuevos (no vistos previamente) ──
-    new_listings = [
-        item for item in listings
-        if not state_manager.is_processed(item["id"])
-    ]
-
-    if not new_listings:
-        logger.info("FBMonitor: Sin anuncios nuevos. Todo al día.")
-        return
-
-    logger.info(f"FBMonitor: ¡{len(new_listings)} anuncios NUEVOS detectados!")
-
-    # Procesar cada nuevo anuncio
-    for basic_info in new_listings:
-        fb_id = basic_info["id"]
-        try:
-            await _process_new_fb_listing(
-                context=context,
-                basic_info=basic_info,
-                scraper=scraper,
-                state_manager=state_manager,
-                admin_id=admin_id,
-                process_vehicle_fn=process_vehicle_fn,
-            )
+            scraper = FacebookMarketplaceScraper(headless=True)
+            listings = await asyncio.wait_for(scraper.get_profile_listings(), timeout=120)
+        except asyncio.TimeoutError:
+            logger.error("FBMonitor: Timeout (120s) al obtener anuncios de Facebook Marketplace.")
+            return
         except Exception as e:
-            logger.error(f"FBMonitor: Error procesando anuncio {fb_id}: {e}", exc_info=True)
-            # Marcar como procesado de todas formas para no volver a intentarlo en bucle
-            state_manager.mark_processed(fb_id)
+            logger.error(f"FBMonitor: Error al obtener anuncios de Facebook: {e}", exc_info=True)
+            return
+
+        if not listings:
+            logger.info("FBMonitor: No se encontraron anuncios en el perfil de Facebook.")
+            return
+
+        logger.info(f"FBMonitor: {len(listings)} anuncios encontrados en el perfil.")
+
+        # ── Primer arranque: marcar todos como procesados ──
+        if state_manager.is_first_run():
+            all_ids = [item["id"] for item in listings]
+            state_manager.mark_all_processed(all_ids)
+            logger.info(
+                f"FBMonitor: Primer arranque completado. "
+                f"{len(all_ids)} anuncios existentes marcados como vistos. "
+                f"El monitor detectará solo los NUEVOS anuncios a partir de ahora."
+            )
+            # Notificar al admin
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=(
+                        "✅ <b>Monitor de Facebook Marketplace activado</b>\n\n"
+                        f"📊 Se han marcado <b>{len(all_ids)} anuncios existentes</b> como ya procesados.\n"
+                        "🔔 A partir de ahora recibirás una notificación en este chat cuando se publique "
+                        "un nuevo anuncio en el perfil de Facebook Marketplace.\n\n"
+                        f"⏱ Intervalo de comprobación: cada <b>{CHECK_INTERVAL_SECONDS // 60} minutos</b>.\n\n"
+                        "💡 Usa /check_fb para forzar una comprobación manual en cualquier momento."
+                    ),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return
+
+        # ── Buscar anuncios nuevos (no vistos previamente) ──
+        new_listings = [
+            item for item in listings
+            if not state_manager.is_processed(item["id"])
+        ]
+
+        if not new_listings:
+            logger.info("FBMonitor: Sin anuncios nuevos. Todo al día.")
+            return
+
+        logger.info(f"FBMonitor: ¡{len(new_listings)} anuncios NUEVOS detectados!")
+
+        # Procesar cada nuevo anuncio
+        for basic_info in new_listings:
+            fb_id = basic_info["id"]
+            try:
+                await _process_new_fb_listing(
+                    context=context,
+                    basic_info=basic_info,
+                    scraper=scraper,
+                    state_manager=state_manager,
+                    admin_id=admin_id,
+                    process_vehicle_fn=process_vehicle_fn,
+                )
+            except Exception as e:
+                logger.error(f"FBMonitor: Error procesando anuncio {fb_id}: {e}", exc_info=True)
+                # Marcar como procesado de todas formas para no volver a intentarlo en bucle
+                state_manager.mark_processed(fb_id)
 
 
 async def _process_new_fb_listing(
@@ -185,7 +203,7 @@ async def _process_new_fb_listing(
     Procesa un nuevo anuncio detectado en Facebook:
     1. Obtiene los detalles completos (descripción + fotos HD).
     2. Descarga las fotos localmente.
-    3. Llama al pipeline de IA del bot (Gemini + remove.bg) para generar la vista previa.
+    3. Llama al pipeline de IA del bot (Gemini + bgclear.ai) para generar la vista previa.
     4. Envía la notificación al admin con los botones de Confirmar/Cancelar.
     """
     fb_id = basic_info["id"]
@@ -211,11 +229,14 @@ async def _process_new_fb_listing(
 
     # ── Paso 1: Obtener detalles completos del anuncio ──
     try:
-        full_listing: FBListing = await scraper.get_full_listing(
-            fb_id=fb_id,
-            listing_url=listing_url,
-            title=title,
-            price=price,
+        full_listing: FBListing = await asyncio.wait_for(
+            scraper.get_full_listing(
+                fb_id=fb_id,
+                listing_url=listing_url,
+                title=title,
+                price=price,
+            ),
+            timeout=120,
         )
     except Exception as e:
         logger.error(f"FBMonitor: No se pudieron obtener los detalles de {fb_id}: {e}")
@@ -350,6 +371,7 @@ async def _process_new_fb_listing(
         chat_id=admin_id,
         user_id=admin_id,
         context=context,
+        photos=[],
         photo_paths=downloaded_paths,  # Lista de Path locales ya descargadas
         caption=fb_caption,
         fb_listing_id=fb_id,

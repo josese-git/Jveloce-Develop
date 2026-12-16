@@ -14,7 +14,7 @@
     <!-- Open Graph / WhatsApp Meta Tags -->
     <meta property="og:title" content="Reseñas - Autos JVeloce">
     <meta property="og:description" content="Descubre lo que opinan nuestros clientes sobre Autos JVeloce.">
-    <meta property="og:image" content="https://autosjveloce.com/assets/logo%20con%20fondo.png">
+    <meta property="og:image" content="https://autosjveloce.com/assets/og-default.jpg">
     <meta property="og:url" content="https://autosjveloce.com/resenas.html">
     <meta property="og:type" content="website">
 
@@ -24,7 +24,7 @@
       "@context": "https://schema.org",
       "@type": "AutoDealer",
       "name": "Autos JVeloce",
-      "image": "https://autosjveloce.com/assets/logo%20con%20fondo.png",
+      "image": "https://autosjveloce.com/assets/og-default.jpg",
       "@id": "https://autosjveloce.com/",
       "url": "https://autosjveloce.com/",
       "telephone": "+34603945181",
@@ -102,6 +102,7 @@
         href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;700;900&family=Rajdhani:wght@300;400;500;600;700&display=swap"
         rel="stylesheet">
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="/css/cookies-consent.css">
     <style>
         /* ===== RESEÑAS PAGE STYLES ===== */
         .resenas-section {
@@ -623,9 +624,13 @@
         <div class="footer-bottom-bar">
             <p class="copyright">© 2026 Autos JVeloce · Todos los derechos reservados.</p>
             <div class="legal-links">
-                <a href="aviso-legal.html" class="legal-link">Aviso Legal</a>
+                <a href="/aviso-legal.html" class="legal-link">Aviso Legal</a>
                 <span class="legal-sep">|</span>
-                <a href="politica-privacidad.html" class="legal-link">Política de Privacidad</a>
+                <a href="/politica-privacidad.html" class="legal-link">Política de Privacidad</a>
+                <span class="legal-sep">|</span>
+                <a href="/politica-cookies.html" class="legal-link">Política de Cookies</a>
+                <span class="legal-sep">|</span>
+                <button type="button" class="legal-link legal-link-btn" data-open-cookie-settings>Configurar cookies</button>
             </div>
         </div>
     </div>
@@ -634,6 +639,7 @@
     <!-- Scripts -->
     <script src="js/background-animation.js"></script>
     <script src="script.js"></script>
+    <script src="/js/cookies-consent.js"></script>
 
     <!-- Cargar Reseñas -->
     <script>

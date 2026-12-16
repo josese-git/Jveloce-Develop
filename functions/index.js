@@ -11,33 +11,11 @@ if (!admin.apps.length) {
 const db = admin.firestore();
 const app = express();
 
-const isSocialBot = (userAgent) => {
-    if (!userAgent) return false;
-    const bots = [
-        'facebookexternalhit',
-        'WhatsApp',
-        'Twitterbot',
-        'LinkedInBot',
-        'Slackbot',
-        'TelegramBot',
-        'Discordbot',
-        'SkypeUriPreview'
-    ];
-    return bots.some(bot => userAgent.toLowerCase().includes(bot.toLowerCase()));
-};
-
-const isSearchBot = (userAgent) => {
-    if (!userAgent) return false;
-    const bots = [
-        'googlebot',
-        'googlebot-image',
-        'bingbot',
-        'yandexbot',
-        'duckduckbot',
-        'slurp',
-        'baiduspider'
-    ];
-    return bots.some(bot => userAgent.toLowerCase().includes(bot.toLowerCase()));
+const isCarSold = (car) => {
+    if (!car) return false;
+    if (Boolean(car.sold || car.vendido || car.isSold)) return true;
+    const str = `${car.status || ''} ${car.estado || ''} ${car.price || ''}`.toLowerCase();
+    return str.includes('vendido');
 };
 
 // Escape HTML attribute characters to prevent broken HTML
@@ -102,6 +80,7 @@ const handleImageProxy = async (req, res) => {
 
         const doc = await db.collection('anuncios').doc(carId).get();
         if (!doc.exists) {
+            res.set('Cache-Control', 'public, max-age=60, s-maxage=60');
             return res.status(404).send('Vehículo no encontrado');
         }
 
@@ -127,6 +106,7 @@ const handleImageProxy = async (req, res) => {
         }
 
         if (!storageUrl) {
+            res.set('Cache-Control', 'public, max-age=60, s-maxage=60');
             return res.status(404).send('Imagen no disponible para este vehículo');
         }
 
@@ -269,6 +249,8 @@ const generateSeoGalleryHtml = (carData, carName, carId) => {
  */
 const generateSeoJsonLd = (carData, carName, carId) => {
     const proxyImageUrl = `https://autosjveloce.com/img-coches/${encodeURIComponent(carId)}-principal.jpg`;
+    const canonicalPageUrl = `https://autosjveloce.com/Coches/detalle.html?id=${encodeURIComponent(carId)}`;
+    const sold = isCarSold(carData);
 
     // Clean numeric price without dots or symbols
     let rawPrice = carData.price ? carData.price.toString().replace(/[^\d]/g, '') : undefined;
@@ -284,8 +266,7 @@ const generateSeoJsonLd = (carData, carName, carId) => {
         "height": 900
     };
 
-    const schema = {
-        "@context": "https://schema.org/",
+    const carSchema = {
         "@type": "Car",
         "name": carName,
         "brand": {
@@ -317,8 +298,8 @@ const generateSeoJsonLd = (carData, carName, carId) => {
             "@type": "Offer",
             "price": rawPrice,
             "priceCurrency": "EUR",
-            "availability": "https://schema.org/InStock",
-            "url": `https://autosjveloce.com/Coches/detalle.html?id=${encodeURIComponent(carId)}`,
+            "availability": sold ? "https://schema.org/SoldOut" : "https://schema.org/InStock",
+            "url": canonicalPageUrl,
             "seller": {
                 "@type": "AutoDealer",
                 "name": "Autos JVeloce",
@@ -326,21 +307,51 @@ const generateSeoJsonLd = (carData, carName, carId) => {
                 "url": "https://autosjveloce.com",
                 "address": {
                     "@type": "PostalAddress",
+                    "streetAddress": "Carr. de Madrid, 37",
                     "addressLocality": "Jaén",
                     "addressRegion": "Andalucía",
-                    "postalCode": "23001",
+                    "postalCode": "23009",
                     "addressCountry": "ES"
                 }
             }
         } : undefined,
-        "url": `https://autosjveloce.com/Coches/detalle.html?id=${encodeURIComponent(carId)}`
+        "url": canonicalPageUrl
     };
 
-    Object.keys(schema).forEach(key => {
-        if (schema[key] === undefined) delete schema[key];
+    Object.keys(carSchema).forEach(key => {
+        if (carSchema[key] === undefined) delete carSchema[key];
     });
 
-    return JSON.stringify(schema, null, 2);
+    const breadcrumbSchema = {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Inicio",
+                "item": "https://autosjveloce.com/"
+            },
+            {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Vehículos",
+                "item": "https://autosjveloce.com/#inventory"
+            },
+            {
+                "@type": "ListItem",
+                "position": 3,
+                "name": carName,
+                "item": canonicalPageUrl
+            }
+        ]
+    };
+
+    const graphSchema = {
+        "@context": "https://schema.org",
+        "@graph": [carSchema, breadcrumbSchema]
+    };
+
+    return JSON.stringify(graphSchema, null, 2);
 };
 
 // Helper to load HTML shell locally or remotely
@@ -373,90 +384,33 @@ const loadHtmlShell = async (carId) => {
 
 /**
  * 2. SSR ENDPOINT: /Coches/detalle.html
- * Fully completes SSR in Head and Body (fixes Soft 404, replaces all "Cargando..." and "--")
+ * Unified SSR for humans, search engines and social bots with CDN caching
  */
 app.get('/Coches/detalle.html', async (req, res) => {
-    const userAgent = req.headers['user-agent'] || '';
     const carId = req.query.id;
-
-    const social = isSocialBot(userAgent);
-    const search = isSearchBot(userAgent);
 
     if (!carId) {
         // No carId provided -> redirect to inventory
         return res.redirect(301, '/index.html#inventory');
     }
 
-    // 1. Social bots get lightweight raw HTML with proxy image
-    if (social) {
-        try {
-            const doc = await db.collection('anuncios').doc(carId).get();
-            if (!doc.exists) {
-                return res.status(404).send('Vehículo no encontrado');
-            }
-
-            const carData = doc.data();
-            const carName = `${carData.brand} ${carData.model} ${carData.year || ''}`.trim();
-            const cleanProxyUrl = `https://autosjveloce.com/img-coches/${encodeURIComponent(carId)}-principal.jpg`;
-
-            let rawPrice = carData.price ? carData.price.toString().replace(/[^\d]/g, '') : '';
-            let formattedPrice = rawPrice ? rawPrice.replace(/\B(?=(\d{3})+(?!\d))/g, '.') : '';
-            let priceStr = formattedPrice ? `${formattedPrice}€` : 'N/D€';
-
-            let description = `${priceStr}`;
-            if (carData.fuel && carData.fuel !== 'N/D') description += ` | ${carData.fuel}`;
-            if (carData.km && carData.km !== 'N/D') description += ` | ${carData.km}`;
-            description += ` - Descubre este increíble ${carName} en Autos JVeloce Jaén.`;
-
-            const rawHtml = `<!DOCTYPE html>
-<html lang="es">
-<head>
-    <meta charset="UTF-8">
-    <title>${escapeHtmlAttr(carName)} | Autos JVeloce Jaén</title>
-    <meta name="description" content="${escapeHtmlAttr(description)}">
-    <!-- Open Graph (Facebook, WhatsApp) -->
-    <meta property="og:title" content="${escapeHtmlAttr(carName)} | Autos JVeloce">
-    <meta property="og:description" content="${escapeHtmlAttr(description)}">
-    <meta property="og:image" content="${cleanProxyUrl}">
-    <meta property="og:image:alt" content="${escapeHtmlAttr(carName)} - Foto principal de la galería">
-    <meta property="og:image:width" content="1200">
-    <meta property="og:image:height" content="900">
-    <meta property="og:url" content="https://autosjveloce.com/Coches/detalle.html?id=${encodeURIComponent(carId)}">
-    <meta property="og:type" content="article">
-    <!-- Twitter Card -->
-    <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="${escapeHtmlAttr(carName)} | Autos JVeloce">
-    <meta name="twitter:description" content="${escapeHtmlAttr(description)}">
-    <meta name="twitter:image" content="${cleanProxyUrl}">
-    <!-- Explicit icon tags for messenger apps -->
-    <link rel="icon" href="https://autosjveloce.com/assets/icons/favicon.png" sizes="48x48">
-    <link rel="apple-touch-icon" href="https://autosjveloce.com/assets/icons/favicon.png">
-</head>
-<body>
-    <h1>${escapeHtmlAttr(carName)}</h1>
-    <p>${escapeHtmlAttr(description)}</p>
-    <img src="${cleanProxyUrl}" alt="${escapeHtmlAttr(carName)} - Foto principal de la galería">
-    <script>window.location.replace("/Coches/detalle-app.html?id=${encodeURIComponent(carId)}");</script>
-</body>
-</html>`;
-
-            res.set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
-            return res.status(200).send(rawHtml);
-
-        } catch (error) {
-            console.error("Error fetching car for social bot:", error);
-            return res.status(500).send('Error interno del servidor');
-        }
-    }
-
-    // 2. Humans and Search bots get full HTML framework with SSR injection
     try {
         let html = await loadHtmlShell(carId);
 
         const doc = await db.collection('anuncios').doc(carId).get();
         if (!doc.exists) {
             console.log(`Car ID ${carId} not found, returning 404`);
-            res.set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+            const notFoundTags = `
+    <meta name="robots" content="noindex, nofollow">
+    <title>Vehículo no encontrado | Autos JVeloce</title>`;
+            const scriptStart404 = html.indexOf('<!-- SEO Tags to be dynamically injected for Googlebot -->');
+            const scriptEnd404 = html.indexOf('</script>', scriptStart404);
+            if (scriptStart404 !== -1 && scriptEnd404 !== -1) {
+                html = html.substring(0, scriptStart404) + notFoundTags + html.substring(scriptEnd404 + 9);
+            } else {
+                html = html.replace('</head>', `${notFoundTags}\n</head>`);
+            }
+            res.set('Cache-Control', 'public, max-age=60, s-maxage=60');
             return res.status(404).send(html);
         }
 
@@ -481,7 +435,7 @@ app.get('/Coches/detalle.html', async (req, res) => {
         const seoGalleryHtml = generateSeoGalleryHtml(carData, carName, carId);
 
         const injectedHeadTags = `
-    <!-- SSR Injected SEO Tags & Structured Data for Google Indexing -->
+    <!-- SSR Injected SEO Tags & Structured Data for Google & Social Indexing -->
     <meta name="robots" content="index, follow, max-image-preview:large">
     <link rel="preload" as="image" href="${cleanProxyUrl}" fetchpriority="high">
     <title>${escapeHtmlAttr(carName)} | Autos JVeloce Jaén</title>
@@ -490,9 +444,13 @@ app.get('/Coches/detalle.html', async (req, res) => {
     <link rel="icon" type="image/png" sizes="48x48" href="/assets/icons/favicon.png">
     <link rel="apple-touch-icon" href="/assets/icons/favicon.png">
     <meta name="description" content="${escapeHtmlAttr(description)}">
+    <meta property="og:site_name" content="Autos JVeloce">
+    <meta property="og:locale" content="es_ES">
     <meta property="og:title" content="${escapeHtmlAttr(carName)} | Autos JVeloce Jaén">
     <meta property="og:description" content="${escapeHtmlAttr(description)}">
     <meta property="og:image" content="${cleanProxyUrl}">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="900">
     <meta property="og:image:alt" content="${escapeHtmlAttr(carName)} - Foto principal de la galería">
     <meta property="og:url" content="https://autosjveloce.com/Coches/detalle.html?id=${encodeURIComponent(carId)}">
     <meta property="og:type" content="article">
@@ -571,7 +529,7 @@ ${jsonLdString}
             html = html.replace(galleryMarker, `$1${seoGalleryHtml}$3`);
         }
 
-        res.set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+        res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600');
         return res.status(200).send(html);
 
     } catch (error) {
@@ -588,11 +546,14 @@ ${jsonLdString}
 app.get('/sitemap.xml', async (req, res) => {
     try {
         const BASE_URL = 'https://autosjveloce.com';
-        const snapshot = await db.collection('anuncios').orderBy('order').get();
+        const snapshot = await db.collection('anuncios').get();
         const vehicles = [];
         snapshot.forEach(doc => {
-            vehicles.push({ id: doc.id, ...doc.data() });
+            const data = doc.data();
+            const lastmod = doc.updateTime ? doc.updateTime.toDate().toISOString().split('T')[0] : null;
+            vehicles.push({ id: doc.id, lastmod, ...data });
         });
+        vehicles.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
 
         const escapeXml = (unsafe) => {
             if (!unsafe) return '';
@@ -604,17 +565,12 @@ app.get('/sitemap.xml', async (req, res) => {
                 .replace(/'/g, '&apos;');
         };
 
-        const getCurrentDate = () => {
-            return new Date().toISOString().split('T')[0];
-        };
-
         let xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
     <!-- Página principal -->
     <url>
         <loc>${BASE_URL}/</loc>
-        <lastmod>${getCurrentDate()}</lastmod>
         <changefreq>weekly</changefreq>
         <priority>1.0</priority>
     </url>
@@ -622,22 +578,47 @@ app.get('/sitemap.xml', async (req, res) => {
     <!-- Página de reseñas -->
     <url>
         <loc>${BASE_URL}/resenas.html</loc>
-        <lastmod>${getCurrentDate()}</lastmod>
         <changefreq>monthly</changefreq>
         <priority>0.7</priority>
+    </url>
+
+    <!-- Página de contacto -->
+    <url>
+        <loc>${BASE_URL}/contacto.html</loc>
+        <changefreq>monthly</changefreq>
+        <priority>0.7</priority>
+    </url>
+
+    <!-- Páginas legales -->
+    <url>
+        <loc>${BASE_URL}/aviso-legal.html</loc>
+        <changefreq>yearly</changefreq>
+        <priority>0.3</priority>
+    </url>
+    <url>
+        <loc>${BASE_URL}/politica-privacidad.html</loc>
+        <changefreq>yearly</changefreq>
+        <priority>0.3</priority>
+    </url>
+    <url>
+        <loc>${BASE_URL}/politica-cookies.html</loc>
+        <changefreq>yearly</changefreq>
+        <priority>0.3</priority>
     </url>
 `;
 
         vehicles.forEach(vehicle => {
+            if (isCarSold(vehicle)) return;
+
             const carName = `${vehicle.brand} ${vehicle.model} ${vehicle.year || ''}`.trim();
             const proxyImageUrl = `${BASE_URL}/img-coches/${encodeURIComponent(vehicle.id)}-principal.jpg`;
             const imageTitle = `${carName} - Autos JVeloce Jaén`;
             const imageCaption = `Foto exterior principal del ${vehicle.brand} ${vehicle.model} (${vehicle.year || ''}) de ocasión en Jaén`;
 
             const canonicalPageUrl = `${BASE_URL}/Coches/detalle.html?id=${encodeURIComponent(vehicle.id)}`;
+            const lastmodTag = vehicle.lastmod ? `\n        <lastmod>${vehicle.lastmod}</lastmod>` : '';
             xml += `    <url>
-        <loc>${escapeXml(canonicalPageUrl)}</loc>
-        <lastmod>${getCurrentDate()}</lastmod>
+        <loc>${escapeXml(canonicalPageUrl)}</loc>${lastmodTag}
         <changefreq>weekly</changefreq>
         <priority>0.8</priority>
         <image:image>

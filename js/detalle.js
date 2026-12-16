@@ -266,6 +266,8 @@ function generateStructuredData(car) {
     let cleanPrice = car.price ? car.price.toString().replace(/[^\d]/g, '') : undefined;
     let numericKm = car.km ? car.km.replace(/[^\d]/g, '') : undefined;
     let numericCv = car.cv ? car.cv.toString().replace(/[^\d]/g, '') : undefined;
+    const isSold = Boolean(car.sold || car.vendido || car.isSold) ||
+        `${car.status || ''} ${car.estado || ''} ${car.price || ''}`.toLowerCase().includes('vendido');
 
     // Create structured data object
     const structuredData = {
@@ -301,7 +303,7 @@ function generateStructuredData(car) {
             "@type": "Offer",
             "price": cleanPrice,
             "priceCurrency": "EUR",
-            "availability": "https://schema.org/InStock",
+            "availability": isSold ? "https://schema.org/SoldOut" : "https://schema.org/InStock",
             "seller": {
                 "@type": "AutoDealer",
                 "name": "Autos JVeloce",
@@ -309,9 +311,10 @@ function generateStructuredData(car) {
                 "url": "https://autosjveloce.com",
                 "address": {
                     "@type": "PostalAddress",
+                    "streetAddress": "Carr. de Madrid, 37",
                     "addressLocality": "Jaén",
                     "addressRegion": "Andalucía",
-                    "postalCode": "23001",
+                    "postalCode": "23009",
                     "addressCountry": "ES"
                 }
             }

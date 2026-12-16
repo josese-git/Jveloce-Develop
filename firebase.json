@@ -9,7 +9,16 @@
             "functions/**",
             "package.json",
             "package-lock.json",
-            "generate-sitemap.js"
+            "generate-sitemap.js",
+            "test-seo.html",
+            "test-jsonld.html",
+            "Coches/Plantilla-original.html",
+            "telegram-bot/**",
+            "SITEMAP-README.md",
+            "reseñasnuevas.md",
+            "cors.json",
+            "CNAME",
+            "repomix-output.xml"
         ],
         "rewrites": [
             {
@@ -52,7 +61,34 @@
                     },
                     {
                         "key": "X-Robots-Tag",
-                        "value": "index, follow"
+                        "value": "noindex, nofollow"
+                    }
+                ]
+            },
+            {
+                "source": "/admin.html",
+                "headers": [
+                    {
+                        "key": "X-Robots-Tag",
+                        "value": "noindex, nofollow"
+                    }
+                ]
+            },
+            {
+                "source": "/login.html",
+                "headers": [
+                    {
+                        "key": "X-Robots-Tag",
+                        "value": "noindex, nofollow"
+                    }
+                ]
+            },
+            {
+                "source": "/coches.html",
+                "headers": [
+                    {
+                        "key": "X-Robots-Tag",
+                        "value": "noindex, nofollow"
                     }
                 ]
             },
@@ -89,6 +125,9 @@
         {
             "source": "functions",
             "codebase": "default",
+            "predeploy": [
+                "node functions/sync-shell.js"
+            ],
             "ignore": [
                 "node_modules",
                 ".git",

@@ -4,6 +4,7 @@ Usa su propia instancia de Gemini, separada del cliente de parsing de anuncios.
 Interpreta lenguaje natural y ejecuta acciones sobre la base de datos de vehículos.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -212,9 +213,13 @@ class AgentHandler:
             
         self.model_name = "gemini-2.5-flash"
         self.fallback_models = [
-            "gemini-3.5-flash"
+            "gemini-3.5-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-latest",
         ]
         self.firebase = firebase_client
+        self.last_error: str | None = None
         logger.info("✅ Agente IA inicializado con soporte de rotación de claves.")
 
     # ─── Punto de entrada principal ──────────────────────────────────────────
@@ -238,7 +243,7 @@ class AgentHandler:
 
         # Obtener inventario actual para contexto
         try:
-            inventory = self.firebase.list_vehicles()
+            inventory = await asyncio.to_thread(self.firebase.list_vehicles)
         except Exception as e:
             await update.message.reply_text(f"❌ Error al obtener el inventario: {e}")
             return
@@ -252,12 +257,16 @@ class AgentHandler:
         # Comprobar si es un mensaje de voz
         is_voice = context.user_data.get("reply_with_voice", False)
 
-        # Interpretar con Gemini (incluyendo historial)
-        action_data = self._interpret_message(user_message, inventory, history, is_voice=is_voice)
+        # Interpretar con Gemini (incluyendo historial) en hilo aparte para no bloquear el event loop
+        action_data = await asyncio.to_thread(
+            self._interpret_message, user_message, inventory, history, is_voice=is_voice
+        )
 
         if not action_data:
+            detail = f"\n\n<i>Detalle: {html.escape(self.last_error)}</i>" if self.last_error else ""
             await update.message.reply_text(
-                "❌ No pude procesar tu mensaje. Inténtalo de nuevo."
+                f"❌ No pude procesar tu mensaje en este momento. Inténtalo de nuevo.{detail}",
+                parse_mode="HTML",
             )
             return
 
@@ -319,95 +328,51 @@ class AgentHandler:
             f"Devuelve EXCLUSIVAMENTE el JSON de la acción a realizar:"
         )
 
+        self.last_error = None
         try:
             models_to_try = [self.model_name] + self.fallback_models
             if is_voice:
-                # Si es voz, anteponer modelos más rápidos
-                models_to_try = ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"] + models_to_try
-                
-            response = None
-            
-            for current_model in models_to_try:
-                num_keys = len(self.key_manager.api_keys)
-                max_attempts = max(3, num_keys * 2)
-                backoff_factor = 2
-                model_503_count = 0
-                
-                logger.info(f"Agente intentando generar contenido con modelo: {current_model}")
-                
-                success = False
-                for attempt in range(max_attempts):
-                    client, key_idx, all_exhausted = self.key_manager.get_client()
-                    if all_exhausted:
-                        logger.warning("Todas las llaves están temporalmente agotadas en el Agente. Esperando 2 segundos...")
-                        time.sleep(2.0)
+                # Si es voz, anteponer modelos rápidos y vigentes
+                models_to_try = [
+                    "gemini-3.5-flash-lite",
+                    "gemini-2.5-flash",
+                    "gemini-3.5-flash",
+                    "gemini-flash-latest",
+                ]
 
-                    try:
-                        response = client.models.generate_content(
-                            model=current_model,
-                            contents=[types.Part.from_text(text=prompt)],
-                            config=types.GenerateContentConfig(
-                                system_instruction=AGENT_SYSTEM_PROMPT,
-                                temperature=0.1,
-                                response_mime_type="application/json",
-                                response_schema=AgentAction,
-                            ),
-                        )
-                        success = True
-                        break
-                    except errors.APIError as e:
-                        if e.code == 429:
-                            self.key_manager.mark_exhausted(key_idx)
-                            if num_keys > 1:
-                                logger.warning(
-                                    f"Llave {key_idx} falló con error 429 en Agente usando {current_model}. "
-                                    "Rotando llave e intentando de nuevo en 1.0s..."
-                                )
-                                time.sleep(1.0)
-                                continue
-                        elif e.code == 401:
-                            self.key_manager.mark_invalid(key_idx)
-                            if num_keys > 1:
-                                logger.warning(
-                                    f"Llave {key_idx} falló con error 401 en Agente usando {current_model}. "
-                                    "Rotando llave e intentando de nuevo en 0.1s..."
-                                )
-                                time.sleep(0.1)
-                                continue
-                        elif e.code == 503:
-                            model_503_count += 1
-                            if model_503_count >= 3:
-                                logger.error(
-                                    f"Error 503 recurrente ({model_503_count} veces) para {current_model} en el Agente. "
-                                    "Pasando al siguiente modelo fallback de inmediato."
-                                )
-                                break
-                            
-                            sleep_time = backoff_factor ** (attempt % 3 + 1)
-                            logger.warning(
-                                f"Agente Gemini error 503 usando {current_model} (intento {attempt + 1}/{max_attempts}). "
-                                f"Reintentando en {sleep_time}s..."
-                            )
-                            time.sleep(sleep_time)
-                            continue
-                        
-                        # Si es otro código de error (ej: 404, 400, etc.) o se agotaron los intentos
-                        logger.error(f"Error definitivo Agente con modelo {current_model} en intento {attempt+1}: {e}")
-                        break
-                            
-                if success:
-                    break
+            def build_config(model_name: str) -> types.GenerateContentConfig:
+                kwargs = {
+                    "system_instruction": AGENT_SYSTEM_PROMPT,
+                    "temperature": 0.1,
+                    "response_mime_type": "application/json",
+                    "response_schema": AgentAction,
+                }
+                if model_name.startswith("gemini-2.5"):
+                    kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                return types.GenerateContentConfig(**kwargs)
 
-            if not response or not response.text:
-                logger.error("Gemini Agent devolvió respuesta vacía.")
+            response, err = self.key_manager.call_with_fallback(
+                models=models_to_try,
+                contents=[types.Part.from_text(text=prompt)],
+                config_builder=build_config,
+                operation_name="agent_interpret",
+            )
+
+            if not response or not getattr(response, "text", None):
+                self.last_error = err or "Gemini Agent devolvió respuesta vacía."
+                logger.error(f"Agente falló: {self.last_error}")
                 return None
 
             raw_text = response.text.strip()
             logger.info(f"Agente Gemini respuesta: {raw_text[:500]}")
 
-            return self._extract_json(raw_text)
+            parsed = self._extract_json(raw_text)
+            if not parsed:
+                self.last_error = "La respuesta del agente no contenía un JSON válido."
+            return parsed
 
         except Exception as e:
+            self.last_error = f"Error del agente Gemini: {type(e).__name__}"
             logger.error(f"Error del agente Gemini: {e}", exc_info=True)
             return None
 
@@ -461,8 +426,8 @@ class AgentHandler:
             return await self._action_with_confirmation(update, context, action_data, inventory)
         else:
             await update.message.reply_text(
-                f"🤔 Acción no reconocida: `{action}`",
-                parse_mode="Markdown",
+                f"🤔 Acción no reconocida: <code>{html.escape(str(action))}</code>",
+                parse_mode="HTML",
             )
             return None
 
@@ -586,7 +551,7 @@ class AgentHandler:
             await update.message.reply_text("🤔 No encontré ningún coche con esos datos.")
             return "No se encontró el coche."
 
-        vehicle = self.firebase.get_vehicle(target_id)
+        vehicle = await asyncio.to_thread(self.firebase.get_vehicle, target_id)
         if not vehicle:
             await update.message.reply_text(
                 f"❌ No se encontró el vehículo con ID: <code>{html.escape(target_id)}</code>",
@@ -652,7 +617,7 @@ class AgentHandler:
             return "No se encontró el coche en el inventario."
 
         # Caso 3: Verificar que el vehículo existe
-        vehicle = self.firebase.get_vehicle(target_id)
+        vehicle = await asyncio.to_thread(self.firebase.get_vehicle, target_id)
         if not vehicle:
             await update.message.reply_text(
                 f"❌ No se encontró el vehículo con ID: <code>{html.escape(target_id)}</code>",
@@ -841,7 +806,7 @@ class AgentHandler:
                 # Convert sold to boolean if needed
                 if field == "sold":
                     new_value = new_value in ("true", "True", True)
-                self.firebase.update_vehicle_field(vehicle_id, field, new_value)
+                await asyncio.to_thread(self.firebase.update_vehicle_field, vehicle_id, field, new_value)
                 await query.edit_message_text(
                     f"✅ <b>¡Actualizado!</b> El campo se ha modificado correctamente.\n\n"
                     f"📝 {html.escape(action_data.get('summary', ''))}",
@@ -849,7 +814,7 @@ class AgentHandler:
                 )
 
             elif action == "mark_sold":
-                self.firebase.update_vehicle_field(vehicle_id, "sold", True)
+                await asyncio.to_thread(self.firebase.update_vehicle_field, vehicle_id, "sold", True)
                 await query.edit_message_text(
                     f"🏁 <b>¡Vendido!</b> El coche se ha marcado como vendido con éxito.\n\n"
                     f"📝 {html.escape(action_data.get('summary', ''))}",
@@ -857,7 +822,7 @@ class AgentHandler:
                 )
 
             elif action == "mark_available":
-                self.firebase.update_vehicle_field(vehicle_id, "sold", False)
+                await asyncio.to_thread(self.firebase.update_vehicle_field, vehicle_id, "sold", False)
                 await query.edit_message_text(
                     f"🟢 <b>¡En venta!</b> El vehículo vuelve a estar disponible en la web.\n\n"
                     f"📝 {html.escape(action_data.get('summary', ''))}",
@@ -865,7 +830,7 @@ class AgentHandler:
                 )
 
             elif action == "delete":
-                self.firebase.delete_vehicle(vehicle_id)
+                await asyncio.to_thread(self.firebase.delete_vehicle, vehicle_id)
                 await query.edit_message_text(
                     f"🗑️ <b>¡Eliminado!</b> El anuncio se ha borrado de Firestore.\n\n"
                     f"📝 {html.escape(action_data.get('summary', ''))}",
@@ -913,7 +878,7 @@ class AgentHandler:
         is_info = pending.get("is_info", False)
 
         # Obtener el vehículo seleccionado
-        vehicle = self.firebase.get_vehicle(vehicle_id)
+        vehicle = await asyncio.to_thread(self.firebase.get_vehicle, vehicle_id)
         if not vehicle:
             await query.edit_message_text(f"❌ No se encontró el vehículo seleccionado.")
             return

@@ -33,7 +33,7 @@
                 document.write(`<meta property="og:title" content="${carName} | Autos JVeloce Jaén">`);
                 document.write(`<meta property="og:description" content="Descubre los detalles del ${carName} en Autos JVeloce.">`);
                 document.write(`<meta property="og:url" content="${canonicalUrl}">`);
-                document.write('<meta id="og-image-default" property="og:image" content="https://autosjveloce.com/assets/logo%20con%20fondo.png">');
+                document.write('<meta id="og-image-default" property="og:image" content="https://autosjveloce.com/assets/og-default.jpg">');
                 document.write('<meta property="og:type" content="article">');
             } else {
                 // Default fallback
@@ -42,7 +42,7 @@
                 document.write('<meta name="description" content="Descubre los detalles de este coche de segunda mano y ocasión en Autos JVeloce, tu concesionario de compra-venta en Jaén.">');
                 document.write('<meta property="og:title" content="Coches de Ocasión | Autos JVeloce Jaén">');
                 document.write('<meta property="og:description" content="Descubre los detalles de este vehículo exclusivo en Autos JVeloce.">');
-                document.write('<meta id="og-image-default" property="og:image" content="https://autosjveloce.com/assets/logo%20con%20fondo.png">');
+                document.write('<meta id="og-image-default" property="og:image" content="https://autosjveloce.com/assets/og-default.jpg">');
                 document.write('<meta property="og:type" content="website">');
             }
         })();
@@ -59,6 +59,7 @@
         href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;700;900&family=Rajdhani:wght@300;400;500;600;700&display=swap"
         rel="stylesheet">
     <link rel="stylesheet" href="../style.css">
+    <link rel="stylesheet" href="/css/cookies-consent.css">
 
     <!-- Dynamic JSON-LD will be injected by detalle.js on load -->
 
@@ -337,9 +338,13 @@
         <div class="footer-bottom-bar">
             <p class="copyright">© 2026 Autos JVeloce · Todos los derechos reservados.</p>
             <div class="legal-links">
-                <a href="../aviso-legal.html" class="legal-link">Aviso Legal</a>
+                <a href="/aviso-legal.html" class="legal-link">Aviso Legal</a>
                 <span class="legal-sep">|</span>
-                <a href="../politica-privacidad.html" class="legal-link">Política de Privacidad</a>
+                <a href="/politica-privacidad.html" class="legal-link">Política de Privacidad</a>
+                <span class="legal-sep">|</span>
+                <a href="/politica-cookies.html" class="legal-link">Política de Cookies</a>
+                <span class="legal-sep">|</span>
+                <button type="button" class="legal-link legal-link-btn" data-open-cookie-settings>Configurar cookies</button>
             </div>
         </div>
     </div>
@@ -362,6 +367,7 @@
     <script type="module" src="../js/detalle.js"></script>
     <script type="module" src="../js/store.js"></script>
     <script type="module" src="../js/search.js"></script>
+    <script src="/js/cookies-consent.js"></script>
     <script>
         // Simple script for mobile menu toggle (copied logic from app.js roughly)
         const hamburger = document.getElementById('hamburgerBtn');
@@ -395,7 +401,8 @@
                     const carBrand = document.getElementById('carBrand')?.textContent || '';
                     const carModel = document.getElementById('carModel')?.textContent || '';
                     const carName = `${carBrand} ${carModel}`.trim() || document.title;
-                    const pageUrl = window.location.href;
+                    const canonicalEl = document.querySelector('link[rel="canonical"]');
+                    const pageUrl = (canonicalEl && canonicalEl.href) ? canonicalEl.href : window.location.href;
                     
                     if (navigator.share) {
                         try {

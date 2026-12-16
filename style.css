@@ -322,6 +322,8 @@ body {
     justify-content: space-between;
     z-index: 10;
     /* Ensure it sits above the cursor glow */
+    text-decoration: none;
+    color: inherit;
 
     /* Overriding glass-panel for a cleaner look as requested */
     background: transparent;

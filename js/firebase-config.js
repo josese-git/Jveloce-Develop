@@ -1,5 +1,4 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-app.js";
-import { getAnalytics } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-analytics.js";
 import { getFirestore } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js";
 import { getStorage } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-storage.js";
 
@@ -16,9 +15,32 @@ const firebaseConfig = {
 const ADMIN_EMAIL = "julio@autosjveloce.com";
 
 const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
+
+// Cargar Firebase Analytics únicamente si el usuario ha otorgado consentimiento expreso
+let analyticsInstance = null;
+async function initAnalyticsIfConsented() {
+    if (analyticsInstance) return;
+    try {
+        const raw = window.localStorage.getItem('jveloce_cookie_consent_v1');
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        const maxAgeMs = 180 * 24 * 60 * 60 * 1000;
+        if (!parsed || !parsed.analytics || (Date.now() - parsed.timestamp > maxAgeMs)) return;
+        const { getAnalytics } = await import("https://www.gstatic.com/firebasejs/9.23.0/firebase-analytics.js");
+        analyticsInstance = getAnalytics(app);
+    } catch (err) {
+        // Sin consentimiento o entorno sin soporte de analítica
+    }
+}
+
+initAnalyticsIfConsented();
+window.addEventListener('jveloce:cookie-consent', (event) => {
+    if (event.detail && event.detail.analytics) {
+        initAnalyticsIfConsented();
+    }
+});
 
 export { app, db, storage, ADMIN_EMAIL };
 export { ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-storage.js";

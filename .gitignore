@@ -2,8 +2,10 @@ node_modules/
 .firebase/
 firebase-debug.log*
 *.bak
+repomix-output.xml
 
 # Telegram Bot - Archivos sensibles y temporales
+.env
 telegram-bot/.env
 telegram-bot/firebase-service-account.json
 telegram-bot/__pycache__/

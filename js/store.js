@@ -2,6 +2,7 @@ import { db } from './firebase-config.js';
 import {
     collection,
     getDocs,
+    getDoc,
     onSnapshot,
     setDoc,
     deleteDoc,
@@ -11,6 +12,14 @@ import {
     orderBy,
     writeBatch
 } from "https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js";
+
+function slugify(text) {
+    return (text || '').toString()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase().trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
 
 const COLLECTION_NAME = 'anuncios';
 const DEFAULT_CARS = [
@@ -151,9 +160,17 @@ class Store {
     }
 
     async addCar(car) {
-        // Use ID if provided (from migration/defaults) or generate one
+        // Use ID if provided (from migration/defaults) or generate a unique normalized slug
         if (!car.id) {
-            car.id = `${car.brand}-${car.model}-${car.year}`.toLowerCase().replace(/\s+/g, '-');
+            const baseId = slugify(`${car.brand} ${car.model} ${car.year || ''}`) || `vehiculo-${Date.now()}`;
+            let candidate = baseId;
+            let counter = 2;
+            while (true) {
+                const existing = await getDoc(doc(db, COLLECTION_NAME, candidate));
+                if (!existing.exists()) break;
+                candidate = `${baseId}-${counter++}`;
+            }
+            car.id = candidate;
         }
 
         // Assign a default order if not present (sort of naive, but works for basic app)

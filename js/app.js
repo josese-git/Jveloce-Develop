@@ -102,8 +102,9 @@ const getCarDetailUrl = (carId) => {
         const soldOverlay = isSold ? '<img src="assets/vendido.png" class="sold-overlay-img" alt="Vendido" loading="lazy" decoding="async">' : '';
         const imgLoadingAttr = index < 3 ? 'loading="eager" fetchpriority="high" decoding="async"' : 'loading="lazy" decoding="async"';
 
-        const card = document.createElement('div');
+        const card = document.createElement('a');
         card.className = `car-card glass-panel ${isSold ? 'sold' : ''}`;
+        card.href = getCarDetailUrl(car.id);
         card.setAttribute('data-tilt', '');
 
         card.innerHTML = `
@@ -126,9 +127,6 @@ const getCarDetailUrl = (carId) => {
     `;
 
         card.style.cursor = 'pointer';
-        card.addEventListener('click', () => {
-            window.location.href = getCarDetailUrl(car.id);
-        });
 
         // 3D Tilt Effect ONLY on desktop mouse devices (prevents synthetic mousemove lag on mobile touch)
         if (hasFinePointer) {

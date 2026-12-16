@@ -191,8 +191,9 @@ async function uploadImageToStorage(blob, brand, model, type, index = 0) {
     const safeModel = model.replace(/\s+/g, '_');
 
     // Construct Path
-    // Type can be 'main', 'logo', 'gallery_0', 'gallery_1'...
-    const filename = `${timestamp}_${type}.png`;
+    // Type can be 'main', 'logo', 'exterior_0', 'gallery_1'...
+    const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+    const filename = `${timestamp}_${type}.${ext}`;
     const storageRef = ref(storage, `anuncios/${safeBrand}/${safeModel}/${filename}`);
 
     await uploadBytes(storageRef, blob);
@@ -779,7 +780,10 @@ window.editorSave = function () {
         maxHeight: 1200,
     });
 
-    const base64 = canvas.toDataURL('image/png');
+    const isGallery = activeEditorType === 'exterior' || activeEditorType === 'interior';
+    const base64 = isGallery
+        ? canvas.toDataURL('image/jpeg', 0.82)
+        : canvas.toDataURL('image/png');
 
     if (activeEditorType === 'exterior' && activeSlotIndex !== null) {
         exteriorFiles[activeSlotIndex] = base64;

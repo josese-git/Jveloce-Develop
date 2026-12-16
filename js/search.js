@@ -225,7 +225,7 @@ function renderResults(cars, query) {
     searchResults.innerHTML = cars.map(car => {
         const imagePath = isInSubfolder ? `../${car.image}` : car.image;
         return `
-            <div class="search-result-item" data-car-id="${car.id}">
+            <a href="${getCarDetailUrl(car.id)}" class="search-result-item" data-car-id="${car.id}" style="text-decoration: none; color: inherit;">
                 <img src="${imagePath}" alt="${car.brand} ${car.model}" class="search-result-img" loading="lazy" decoding="async">
                 <div class="search-result-info">
                     <h4 class="search-result-title">${car.brand} ${car.model}</h4>
@@ -239,17 +239,14 @@ function renderResults(cars, query) {
                 <svg class="search-result-arrow" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="9 18 15 12 9 6"></polyline>
                 </svg>
-            </div>
+            </a>
         `;
     }).join('');
 
-    // Add click handlers to results
+    // Close modal on result click while letting native anchor navigation proceed
     document.querySelectorAll('.search-result-item').forEach(item => {
         item.addEventListener('click', () => {
-            const carId = item.getAttribute('data-car-id');
             closeSearch();
-            // Navigate to detail page with correct path
-            window.location.href = getCarDetailUrl(carId);
         });
     });
 }
