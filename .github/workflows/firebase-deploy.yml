@@ -26,8 +26,6 @@ jobs:
           cd functions && npm ci
 
       - name: Deploy to Firebase Hosting and Functions
-        uses: w9jds/firebase-action@master
-        with:
-          args: deploy --only "hosting,functions" --force
+        run: npx --yes firebase-tools deploy --only "hosting,functions" --force
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
